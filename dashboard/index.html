@@ -1,0 +1,601 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ESP32-S3 ANC</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --card: #ffffff;
+    --line: #e2e8f0;
+    --ink: #0f172a;
+    --dim: #64748b;
+    --in: #2563eb;
+    --out: #dc2626;
+    --ok: #16a34a;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    padding: 16px;
+    max-width: 1200px;
+    margin: 0 auto;
+    font-size: 13px;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 14px;
+  }
+  h1 { font-size: 15px; font-weight: 600; }
+  .bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--dim);
+  }
+  .pill.live { color: var(--ok); border-color: #bbf7d0; background: #f0fdf4; }
+  .pill.rec  { color: var(--out); border-color: #fecaca; background: #fef2f2; }
+  select, button {
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
+    cursor: pointer;
+  }
+  button:hover { background: #f1f5f9; }
+  button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  button.primary:hover { background: #1e293b; }
+  button.on { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
+  button.warn { background: #fef2f2; border-color: #fca5a5; color: #b91c1c; }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+  }
+  .m-k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--dim); }
+  .m-v {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 16px;
+    font-weight: 600;
+    margin-top: 3px;
+  }
+  .m-s { font-family: ui-monospace, monospace; font-size: 11px; color: var(--dim); margin-top: 2px; }
+
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 305px;
+    gap: 14px;
+    align-items: start;
+  }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+
+  .charts { display: flex; flex-direction: column; gap: 12px; }
+  .c-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .c-title { font-size: 12px; font-weight: 600; }
+  .legend { display: flex; gap: 12px; font-size: 11px; color: var(--dim); }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; }
+  canvas { width: 100%; height: 225px; display: block; border-radius: 4px; background: #fbfdff; border: 1px solid #f1f5f9; }
+
+  .controls { display: flex; flex-direction: column; gap: 12px; }
+  .sec { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--dim); margin-bottom: 6px; }
+  .toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .sliders { display: flex; flex-direction: column; gap: 10px; }
+  .row label { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; }
+  .row .v { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; font-weight: 600; }
+  input[type="range"] { width: 100%; accent-color: var(--ink); cursor: pointer; }
+  .hr { height: 1px; background: var(--line); }
+  .calc { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .calc span { font-family: ui-monospace, monospace; font-size: 11px; color: var(--dim); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ESP32-S3 ANC</h1>
+  <div class="bar">
+    <span id="status" class="pill">Disconnected</span>
+    <select id="baud">
+      <option value="115200" selected>115200</option>
+      <option value="230400">230400</option>
+      <option value="921600">921600</option>
+    </select>
+    <button id="pauseBtn" disabled>Pause</button>
+    <button id="logBtn" disabled>Log CSV</button>
+    <button id="connectBtn" class="primary">Connect USB</button>
+  </div>
+</header>
+
+<section class="metrics">
+  <div class="card">
+    <div class="m-k">Input</div>
+    <div class="m-v" id="mIn">--</div>
+    <div class="m-s" id="mBand">Band: --</div>
+  </div>
+  <div class="card">
+    <div class="m-k">Anti-Noise</div>
+    <div class="m-v" id="mOut">--</div>
+    <div class="m-s" id="mGain">Gain: --</div>
+  </div>
+  <div class="card">
+    <div class="m-k">Peak Freq</div>
+    <div class="m-v" id="mPeakIn">--</div>
+    <div class="m-s" id="mPeakOut">Out: --</div>
+  </div>
+  <div class="card">
+    <div class="m-k">Delay</div>
+    <div class="m-v" id="mDelay">--</div>
+    <div class="m-s" id="mDelayMs">--</div>
+  </div>
+  <div class="card">
+    <div class="m-k">Core 1 DSP</div>
+    <div class="m-v" id="mDsp">--</div>
+    <div class="m-s">333 &micro;s frame</div>
+  </div>
+  <div class="card">
+    <div class="m-k">Voice Ratio</div>
+    <div class="m-v" id="mVad">--</div>
+    <div class="m-s" id="mVadState">--</div>
+  </div>
+</section>
+
+<main class="grid">
+  <div class="charts">
+    <div class="card">
+      <div class="c-head">
+        <span class="c-title">Waveform</span>
+        <div class="legend">
+          <span><i class="dot" style="background:var(--in)"></i>In</span>
+          <span><i class="dot" style="background:var(--out)"></i>Out</span>
+        </div>
+      </div>
+      <canvas id="waveCanvas"></canvas>
+    </div>
+
+    <div class="card">
+      <div class="c-head">
+        <span class="c-title">Spectrum (0 &ndash; 1500 Hz)</span>
+        <div class="legend">
+          <span><i class="dot" style="background:var(--in)"></i>In</span>
+          <span><i class="dot" style="background:var(--out)"></i>Out</span>
+        </div>
+      </div>
+      <canvas id="fftCanvas"></canvas>
+    </div>
+  </div>
+
+  <aside class="card controls">
+    <div>
+      <div class="sec">State</div>
+      <div class="toggles">
+        <button id="btnAnc" class="on">ANC: ON</button>
+        <button id="btnPhase" class="on">Phase: 180&deg;</button>
+        <button id="btnVad" class="on">VAD: ON</button>
+        <button id="btnMute">Amp: LIVE</button>
+      </div>
+    </div>
+
+    <div class="hr"></div>
+
+    <div class="sliders">
+      <div class="sec">Geometry &amp; Timing</div>
+
+      <div class="row">
+        <label><span>Mic&ndash;Speaker Distance</span><span class="v" id="vDist">21.0 cm</span></label>
+        <input id="sDist" type="range" min="5" max="40" step="0.5" value="21">
+      </div>
+
+      <div class="row">
+        <label><span>Elec. Latency Est.</span><span class="v" id="vElec">0.45 ms</span></label>
+        <input id="sElec" type="range" min="0" max="1.2" step="0.05" value="0.45">
+      </div>
+
+      <div class="calc">
+        <span id="calcOut">Target: 8 smp</span>
+        <button id="applyDist">Apply</button>
+      </div>
+
+      <div class="row">
+        <label><span>Delay Trim</span><span class="v" id="vDelay">8 smp (0.17 ms)</span></label>
+        <input id="sDelay" type="range" min="0" max="63" step="1" value="8">
+      </div>
+    </div>
+
+    <div class="hr"></div>
+
+    <div class="sliders">
+      <div class="sec">DSP &amp; Voice Gate</div>
+
+      <div class="row">
+        <label><span>Gain</span><span class="v" id="vGain">0.55x</span></label>
+        <input id="sGain" type="range" min="0" max="1.5" step="0.05" value="0.55">
+      </div>
+
+      <div class="row">
+        <label><span>LPF Cutoff</span><span class="v" id="vLpf">420 Hz</span></label>
+        <input id="sLpf" type="range" min="100" max="1200" step="10" value="420">
+      </div>
+
+      <div class="row">
+        <label><span>HPF Cutoff</span><span class="v" id="vHpf">45 Hz</span></label>
+        <input id="sHpf" type="range" min="20" max="150" step="5" value="45">
+      </div>
+
+      <div class="row">
+        <label><span>VAD Threshold</span><span class="v" id="vVthr">0.85</span></label>
+        <input id="sVthr" type="range" min="0.30" max="2.00" step="0.05" value="0.85">
+      </div>
+
+      <div class="row">
+        <label><span>VAD Duck Floor</span><span class="v" id="vDuck">20%</span></label>
+        <input id="sDuck" type="range" min="0" max="1" step="0.05" value="0.20">
+      </div>
+    </div>
+
+    <button id="btnReset">Reset Defaults</button>
+  </aside>
+</main>
+
+<script>
+const FS_AUDIO = 48000;
+const FS_SNAP  = 3000;
+const N_FFT    = 64;
+const C_AIR    = 343.0;
+
+const st = {
+  connected: false,
+  paused: false,
+  logging: false,
+  anc: true,
+  inv: true,
+  vad: true,
+  mute: false,
+  distCm: 21.0,
+  elecMs: 0.45,
+  delay: 8,
+  gain: 0.55,
+  hpf: 45,
+  lpf: 420,
+  vthr: 0.85,
+  duck: 0.20
+};
+
+let port = null, writer = null, reader = null;
+let csv = [];
+const $ = id => document.getElementById(id);
+
+function setStatus(txt, cls) {
+  const s = $("status");
+  s.textContent = txt;
+  s.className = "pill" + (cls ? " " + cls : "");
+}
+
+async function send(cmd) {
+  if (!writer) return;
+  try { await writer.write(new TextEncoder().encode(cmd + "\n")); } catch {}
+}
+
+function targetSamples() {
+  const acMs = ((st.distCm / 100) / C_AIR) * 1000;
+  const trimMs = Math.max(0, acMs - st.elecMs);
+  return Math.min(63, Math.round((trimMs / 1000) * FS_AUDIO));
+}
+
+function syncUI() {
+  $("btnAnc").textContent = "ANC: " + (st.anc ? "ON" : "OFF");
+  $("btnAnc").className = st.anc ? "on" : "";
+
+  $("btnPhase").textContent = st.inv ? "Phase: 180\u00b0" : "Phase: 0\u00b0";
+  $("btnPhase").className = st.inv ? "on" : "warn";
+
+  $("btnVad").textContent = "VAD: " + (st.vad ? "ON" : "OFF");
+  $("btnVad").className = st.vad ? "on" : "";
+
+  $("btnMute").textContent = st.mute ? "Amp: MUTED" : "Amp: LIVE";
+  $("btnMute").className = st.mute ? "warn" : "";
+
+  const inches = st.distCm / 2.54;
+  $("vDist").textContent = `${st.distCm.toFixed(1)} cm (${inches.toFixed(1)} in)`;
+  $("vElec").textContent = `${st.elecMs.toFixed(2)} ms`;
+  $("calcOut").textContent = `Target: ${targetSamples()} smp`;
+
+  const dMs = (st.delay / FS_AUDIO) * 1000;
+  $("vDelay").textContent = `${st.delay} smp (${dMs.toFixed(2)} ms)`;
+  $("vGain").textContent = `${st.gain.toFixed(2)}x`;
+  $("vLpf").textContent = `${st.lpf} Hz`;
+  $("vHpf").textContent = `${st.hpf} Hz`;
+  $("vVthr").textContent = st.vthr.toFixed(2);
+  $("vDuck").textContent = `${Math.round(st.duck * 100)}%`;
+
+  $("sDist").value = st.distCm;
+  $("sElec").value = st.elecMs;
+  $("sDelay").value = st.delay;
+  $("sGain").value = st.gain;
+  $("sLpf").value = st.lpf;
+  $("sHpf").value = st.hpf;
+  $("sVthr").value = st.vthr;
+  $("sDuck").value = st.duck;
+}
+
+$("btnAnc").onclick   = () => { st.anc = !st.anc; syncUI(); send(`ANC ${st.anc ? 1 : 0}`); };
+$("btnPhase").onclick = () => { st.inv = !st.inv; syncUI(); send(`PHASE ${st.inv ? 1 : 0}`); };
+$("btnVad").onclick   = () => { st.vad = !st.vad; syncUI(); send(`VAD ${st.vad ? 1 : 0}`); };
+$("btnMute").onclick  = () => { st.mute = !st.mute; syncUI(); send(`MUTE ${st.mute ? 1 : 0}`); };
+
+$("sDist").oninput = e => { st.distCm = +e.target.value; syncUI(); };
+$("sElec").oninput = e => { st.elecMs = +e.target.value; syncUI(); };
+$("applyDist").onclick = () => { st.delay = targetSamples(); syncUI(); send(`DELAY ${st.delay}`); };
+
+$("sDelay").oninput = e => { st.delay = +e.target.value; syncUI(); send(`DELAY ${st.delay}`); };
+$("sGain").oninput  = e => { st.gain  = +e.target.value; syncUI(); send(`GAIN ${st.gain.toFixed(2)}`); };
+$("sLpf").oninput   = e => { st.lpf   = +e.target.value; syncUI(); send(`LPF ${st.lpf}`); };
+$("sHpf").oninput   = e => { st.hpf   = +e.target.value; syncUI(); send(`HPF ${st.hpf}`); };
+$("sVthr").oninput  = e => { st.vthr  = +e.target.value; syncUI(); send(`VTHR ${st.vthr.toFixed(2)}`); };
+$("sDuck").oninput  = e => { st.duck  = +e.target.value; syncUI(); send(`DUCK ${st.duck.toFixed(2)}`); };
+
+$("btnReset").onclick = () => {
+  Object.assign(st, { anc: true, inv: true, vad: true, mute: false, delay: 8, gain: 0.55, hpf: 45, lpf: 420, vthr: 0.85, duck: 0.20 });
+  syncUI();
+  send("RESET");
+};
+
+$("pauseBtn").onclick = () => {
+  st.paused = !st.paused;
+  $("pauseBtn").textContent = st.paused ? "Resume" : "Pause";
+  $("pauseBtn").className = st.paused ? "warn" : "";
+};
+
+$("logBtn").onclick = () => {
+  if (!st.logging) {
+    csv = ["ts_ms,in_db,band_db,out_db,v_ratio,eff_gain,dsp_us,delay_smp,hpf_hz,lpf_hz,anc,inv,vad,mute"];
+    st.logging = true;
+    $("logBtn").textContent = "Stop & Save";
+    $("logBtn").className = "warn";
+    setStatus("Recording", "rec");
+  } else {
+    st.logging = false;
+    $("logBtn").textContent = "Log CSV";
+    $("logBtn").className = "";
+    setStatus(st.connected ? "Connected" : "Disconnected", st.connected ? "live" : "");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv.join("\n")], { type: "text/csv" }));
+    a.download = `anc_${Date.now()}.csv`;
+    a.click();
+  }
+};
+
+function fft(samples) {
+  const re = new Float64Array(N_FFT);
+  const im = new Float64Array(N_FFT);
+  for (let i = 0; i < N_FFT; i++) {
+    const w = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (N_FFT - 1)));
+    re[i] = (samples[i] / 1000) * w;
+  }
+  for (let i = 1, j = 0; i < N_FFT; i++) {
+    let bit = N_FFT >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= N_FFT; len <<= 1) {
+    const ang = -2 * Math.PI / len;
+    const wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < N_FFT; i += len) {
+      let cr = 1, ci = 0;
+      for (let j = 0; j < len / 2; j++) {
+        const ur = re[i + j], ui = im[i + j];
+        const vr = re[i + j + len / 2] * cr - im[i + j + len / 2] * ci;
+        const vi = re[i + j + len / 2] * ci + im[i + j + len / 2] * cr;
+        re[i + j] = ur + vr; im[i + j] = ui + vi;
+        re[i + j + len / 2] = ur - vr; im[i + j + len / 2] = ui - vi;
+        const nr = cr * wr - ci * wi;
+        ci = cr * wi + ci * wr;
+        cr = nr;
+      }
+    }
+  }
+  const mag = new Float64Array(N_FFT / 2);
+  let pBin = 1, pVal = 0;
+  for (let k = 1; k < N_FFT / 2; k++) {
+    mag[k] = (2 / N_FFT) * Math.hypot(re[k], im[k]);
+    if (mag[k] > pVal) { pVal = mag[k]; pBin = k; }
+  }
+  return { mag, peakHz: Math.round((pBin * FS_SNAP) / N_FFT), peakVal: pVal };
+}
+
+function prep(canvas) {
+  const dpr = window.devicePixelRatio || 1;
+  const r = canvas.getBoundingClientRect();
+  if (canvas.width !== Math.round(r.width * dpr) || canvas.height !== Math.round(r.height * dpr)) {
+    canvas.width = Math.round(r.width * dpr);
+    canvas.height = Math.round(r.height * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w: r.width, h: r.height };
+}
+
+function drawIdle(id) {
+  const { ctx, w, h } = prep($(id));
+  ctx.clearRect(0, 0, w, h);
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
+}
+
+function drawWave(inW, outW) {
+  const { ctx, w, h } = prep($("waveCanvas"));
+  ctx.clearRect(0, 0, w, h);
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    const y = (h / 4) * i;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+  }
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
+
+  let maxA = 80;
+  for (let i = 0; i < inW.length; i++) maxA = Math.max(maxA, Math.abs(inW[i]), Math.abs(outW[i]));
+  const sc = (h * 0.42) / maxA;
+
+  const trace = (arr, col, lw) => {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    for (let i = 0; i < arr.length; i++) {
+      const x = (i / (arr.length - 1)) * w;
+      const y = h / 2 - arr[i] * sc;
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  };
+  trace(inW, "#2563eb", 2);
+  trace(outW, "#dc2626", 1.8);
+}
+
+function drawSpec(inS, outS) {
+  const { ctx, w, h } = prep($("fftCanvas"));
+  ctx.clearRect(0, 0, w, h);
+  const pL = 32, pB = 20, pT = 10, pR = 10;
+  const pw = w - pL - pR, ph = h - pT - pB;
+  const maxHz = FS_SNAP / 2;
+
+  const xH = pL + (st.hpf / maxHz) * pw;
+  const xL = pL + (Math.min(st.lpf, maxHz) / maxHz) * pw;
+  ctx.fillStyle = "rgba(37, 99, 235, 0.07)";
+  ctx.fillRect(xH, pT, Math.max(2, xL - xH), ph);
+
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.fillStyle = "#64748b";
+  ctx.font = "11px ui-monospace, monospace";
+  [0, 300, 600, 900, 1200, 1500].forEach(hz => {
+    const x = pL + (hz / maxHz) * pw;
+    ctx.beginPath(); ctx.moveTo(x, pT); ctx.lineTo(x, pT + ph); ctx.stroke();
+    ctx.fillText(hz + "", x - 10, h - 5);
+  });
+
+  const maxM = Math.max(0.05, inS.peakVal, outS.peakVal) * 1.15;
+  const trace = (mag, col) => {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let k = 1; k < mag.length; k++) {
+      const x = pL + (((k * FS_SNAP) / N_FFT) / maxHz) * pw;
+      const y = pT + ph - (mag[k] / maxM) * ph;
+      k === 1 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  };
+  trace(inS.mag, "#2563eb");
+  trace(outS.mag, "#dc2626");
+}
+
+function onLine(line) {
+  if (!line.startsWith("F|")) return;
+  const p = line.split("|");
+  if (p.length < 4) return;
+  const m = p[1].split(",").map(Number);
+  const inW = p[2].split(",").map(Number);
+  const outW = p[3].split(",").map(Number);
+  if (inW.length !== N_FFT || outW.length !== N_FFT) return;
+
+  if (st.logging) csv.push(`${Date.now()},${p[1]}`);
+  if (st.paused) return;
+
+  $("mIn").textContent = `${m[0].toFixed(1)} dBFS`;
+  $("mBand").textContent = `Band: ${m[1].toFixed(1)} dBFS`;
+  $("mOut").textContent = `${m[2].toFixed(1)} dBFS`;
+  $("mGain").textContent = `Gain: ${m[4].toFixed(2)}x`;
+  $("mDelay").textContent = `${m[6]} smp`;
+  $("mDelayMs").textContent = `${((m[6] / FS_AUDIO) * 1000).toFixed(2)} ms`;
+  $("mDsp").textContent = `${m[5]} \u00b5s`;
+  $("mVad").textContent = m[3].toFixed(2);
+  $("mVadState").textContent = (m[11] && m[3] > st.vthr) ? "Ducking" : "Pass";
+
+  const inS = fft(inW);
+  const outS = fft(outW);
+  $("mPeakIn").textContent = inS.peakVal > 0.008 ? `${inS.peakHz} Hz` : "--";
+  $("mPeakOut").textContent = (m[9] && !m[12] && outS.peakVal > 0.005) ? `Out: ${outS.peakHz} Hz` : "Out: OFF";
+
+  drawWave(inW, outW);
+  drawSpec(inS, outS);
+}
+
+async function connect() {
+  if (!("serial" in navigator)) {
+    alert("Web Serial API requires Chrome, Edge, or Opera.");
+    return;
+  }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: Number($("baud").value) });
+    writer = port.writable.getWriter();
+    st.connected = true;
+    setStatus("Connected", "live");
+    $("connectBtn").textContent = "Disconnect";
+    $("pauseBtn").disabled = false;
+    $("logBtn").disabled = false;
+
+    const dec = new TextDecoderStream();
+    port.readable.pipeTo(dec.writable);
+    reader = dec.readable.getReader();
+
+    let buf = "";
+    while (st.connected) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      for (const l of lines) onLine(l.trim());
+    }
+  } catch {
+    disconnect();
+  }
+}
+
+async function disconnect() {
+  st.connected = false;
+  try { if (reader) { await reader.cancel(); reader = null; } } catch {}
+  try { if (writer) { writer.releaseLock(); writer = null; } } catch {}
+  try { if (port)   { await port.close(); port = null; } } catch {}
+  $("connectBtn").textContent = "Connect USB";
+  $("pauseBtn").disabled = true;
+  $("logBtn").disabled = true;
+  setStatus("Disconnected", "");
+}
+
+$("connectBtn").onclick = () => st.connected ? disconnect() : connect();
+
+syncUI();
+drawIdle("waveCanvas");
+drawIdle("fftCanvas");
+</script>
+</body>
+</html>
